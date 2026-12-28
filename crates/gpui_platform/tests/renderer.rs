@@ -323,19 +323,22 @@ fn primitives_past_64_kib_of_instances_are_drawn() -> Result<()> {
     let mask = insert_svg(&*atlas, "solid", size, &[255; 16])?;
     let red_image = insert_image(&*atlas, 1, size, &bgra(RED).repeat(16))?;
 
-    assert_fills_grid(renderer, "quad", |bounds| {
-        let (origin, size) = (bounds.origin, bounds.size);
-        let mut quad = solid_quad(
-            origin.x.0,
-            origin.y.0,
-            size.width.0,
-            size.height.0,
-            gpui::red(),
-        );
-        // The fragment shader reads the instance only for quads that aren't plain rectangles.
-        quad.corner_radii = Corners::all(ScaledPixels(1.));
-        Ok(quad.into())
-    })?;
+    // Renderers can draw plain rectangles, straight underlines and square-cornered images without
+    // reading the instance in the fragment shader, and opaque quads with a pipeline of their own.
+    for (kind, radius) in [("opaque quad", 0.), ("rounded quad", 1.)] {
+        assert_fills_grid(renderer, kind, |bounds| {
+            let (origin, size) = (bounds.origin, bounds.size);
+            let mut quad = solid_quad(
+                origin.x.0,
+                origin.y.0,
+                size.width.0,
+                size.height.0,
+                gpui::red(),
+            );
+            quad.corner_radii = Corners::all(ScaledPixels(radius));
+            Ok(quad.into())
+        })?;
+    }
     assert_fills_grid(renderer, "shadow", |bounds| {
         Ok(Shadow {
             order: 0,
@@ -359,7 +362,7 @@ fn primitives_past_64_kib_of_instances_are_drawn() -> Result<()> {
             content_mask: ContentMask { bounds },
             color: gpui::red(),
             thickness: bounds.size.height,
-            wavy: false.into(),
+            wavy: true.into(),
         }
         .into())
     })?;
@@ -384,7 +387,7 @@ fn primitives_past_64_kib_of_instances_are_drawn() -> Result<()> {
             opacity: 1.0,
             bounds,
             content_mask: ContentMask { bounds },
-            corner_radii: Corners::default(),
+            corner_radii: Corners::all(ScaledPixels(1.)),
         }
         .into())
     })?;
@@ -403,7 +406,13 @@ fn primitives_past_64_kib_of_instances_are_drawn() -> Result<()> {
         let content_mask = ContentMask {
             bounds: Bounds::from_corners(point(left, top), point(right, bottom)),
         };
-        Ok(PaintedPath::new(path.build()?, 1., content_mask, gpui::red().into()).into())
+        // Red from a quarter of the way across, which the fragment shader reads from the paint.
+        let color = linear_gradient(
+            90.,
+            linear_color_stop(gpui::blue(), 0.),
+            linear_color_stop(gpui::red(), 0.25),
+        );
+        Ok(PaintedPath::new(path.build()?, 1., content_mask, color).into())
     })
 }
 
