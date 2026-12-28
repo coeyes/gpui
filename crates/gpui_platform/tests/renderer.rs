@@ -8,10 +8,10 @@ use std::borrow::Cow;
 use anyhow::{Context as _, Result};
 use gpui::{
     AtlasKey, AtlasTile, Background, BgraImage, BorderStyle, Bounds, ColorSpace, ContentMask,
-    Corners, DevicePixels, Edges, Hsla, ImageId, MonochromeSprite, PlatformAtlas,
-    PlatformHeadlessRenderer, Point, PolychromeSprite, Quad, RenderImageParams, RenderSvgParams,
-    ScaledPixels, Scene, SharedString, Size, TransformationMatrix, linear_color_stop,
-    linear_gradient,
+    Corners, DevicePixels, Edges, Hsla, ImageId, MonochromeSprite, PaintedPath, PathBuilder,
+    PlatformAtlas, PlatformHeadlessRenderer, Point, PolychromeSprite, Primitive, Quad,
+    RenderImageParams, RenderSvgParams, ScaledPixels, Scene, Shadow, SharedString, Size,
+    TransformationMatrix, Underline, linear_color_stop, linear_gradient, point, px,
 };
 
 /// Channels may differ by this much from the expected value, so the assertions hold across
@@ -312,6 +312,101 @@ fn monochrome_sprites_sample_only_inside_their_tile() -> Result<()> {
     Ok(())
 }
 
+/// Some GPUs, such as NVIDIA Kepler on macOS, can only read the first 64 KiB of a buffer bound
+/// as constants. Every kind of primitive still draws when its instances take more than that.
+#[test]
+fn primitives_past_64_kib_of_instances_are_drawn() -> Result<()> {
+    let mut renderer = headless_renderer()?;
+    let renderer = renderer.as_mut();
+    let atlas = renderer.sprite_atlas();
+    let size = device_size(4, 4);
+    let mask = insert_svg(&*atlas, "solid", size, &[255; 16])?;
+    let red_image = insert_image(&*atlas, 1, size, &bgra(RED).repeat(16))?;
+
+    assert_fills_grid(renderer, "quad", |bounds| {
+        let (origin, size) = (bounds.origin, bounds.size);
+        let mut quad = solid_quad(
+            origin.x.0,
+            origin.y.0,
+            size.width.0,
+            size.height.0,
+            gpui::red(),
+        );
+        // The fragment shader reads the instance only for quads that aren't plain rectangles.
+        quad.corner_radii = Corners::all(ScaledPixels(1.));
+        Ok(quad.into())
+    })?;
+    assert_fills_grid(renderer, "shadow", |bounds| {
+        Ok(Shadow {
+            order: 0,
+            blur_radius: ScaledPixels(0.),
+            bounds,
+            corner_radii: Corners::default(),
+            content_mask: ContentMask { bounds },
+            color: gpui::red(),
+            shape_bounds: bounds,
+            shape_corner_radii: Corners::default(),
+            inset: false.into(),
+            pad: 0,
+        }
+        .into())
+    })?;
+    assert_fills_grid(renderer, "underline", |bounds| {
+        Ok(Underline {
+            order: 0,
+            wave_thickness: bounds.size.height,
+            bounds,
+            content_mask: ContentMask { bounds },
+            color: gpui::red(),
+            thickness: bounds.size.height,
+            wavy: false.into(),
+        }
+        .into())
+    })?;
+    assert_fills_grid(renderer, "monochrome sprite", |bounds| {
+        Ok(MonochromeSprite {
+            order: 0,
+            animation: Default::default(),
+            tile: mask,
+            bounds,
+            content_mask: ContentMask { bounds },
+            color: gpui::red(),
+            transformation: TransformationMatrix::unit(),
+        }
+        .into())
+    })?;
+    assert_fills_grid(renderer, "polychrome sprite", |bounds| {
+        Ok(PolychromeSprite {
+            order: 0,
+            pad: 0,
+            tile: red_image,
+            grayscale: false.into(),
+            opacity: 1.0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            corner_radii: Corners::default(),
+        }
+        .into())
+    })?;
+    assert_fills_grid(renderer, "path", |bounds| {
+        let (left, top) = (px(bounds.origin.x.0), px(bounds.origin.y.0));
+        let (right, bottom) = (
+            left + px(bounds.size.width.0),
+            top + px(bounds.size.height.0),
+        );
+        let mut path = PathBuilder::fill();
+        path.move_to(point(left, top));
+        path.line_to(point(right, top));
+        path.line_to(point(right, bottom));
+        path.line_to(point(left, bottom));
+        path.close();
+        let content_mask = ContentMask {
+            bounds: Bounds::from_corners(point(left, top), point(right, bottom)),
+        };
+        Ok(PaintedPath::new(path.build()?, 1., content_mask, gpui::red().into()).into())
+    })
+}
+
 /// Image bytes are BGRA rows from the top, and the drawn image keeps that orientation and
 /// channel order.
 #[test]
@@ -455,6 +550,49 @@ fn solid_quad(x: f32, y: f32, width: f32, height: f32, color: Hsla) -> Quad {
         corner_radii: Corners::default(),
         border_widths: Edges::default(),
     }
+}
+
+/// Covers an image with 2048 red primitives side by side and checks that none is missing.
+/// Every instance type takes at least 40 bytes, so together they take more than 64 KiB.
+#[track_caller]
+fn assert_fills_grid(
+    renderer: &mut dyn PlatformHeadlessRenderer,
+    kind: &str,
+    primitive: impl Fn(Bounds<ScaledPixels>) -> Result<Primitive>,
+) -> Result<()> {
+    let (columns, rows, side) = (64, 32, 4);
+    let mut scene = Scene::default();
+    for row in 0..rows {
+        for column in 0..columns {
+            scene.insert_primitive(primitive(Bounds {
+                origin: Point::new(
+                    ScaledPixels((column * side) as f32),
+                    ScaledPixels((row * side) as f32),
+                ),
+                size: Size::new(ScaledPixels(side as f32), ScaledPixels(side as f32)),
+            })?);
+        }
+    }
+    scene.finish();
+
+    let image = renderer.render_scene_to_image(
+        &scene,
+        device_size((columns * side) as i32, (rows * side) as i32),
+    )?;
+    let missing = (0..rows * columns)
+        .filter(|index| {
+            let (x, y) = (index % columns * side, index / columns * side);
+            !colors_match(rgba_pixel(&image, x + side / 2, y + side / 2), RED)
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        missing.is_empty(),
+        "{} of {} {kind} instances weren't drawn, starting with number {}",
+        missing.len(),
+        rows * columns,
+        missing[0]
+    );
+    Ok(())
 }
 
 /// A scene drawing `tile` as a square `side` pixels wide at the origin.
