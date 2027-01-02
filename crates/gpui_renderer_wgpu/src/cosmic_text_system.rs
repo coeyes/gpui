@@ -378,9 +378,29 @@ impl PlatformTextSystem for CosmicTextSystem {
     }
 
     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
-        let lock = self.0.read();
-        let loaded = lock.loaded_font(font_id);
+        let mut state = self.0.write();
+        let loaded = state.loaded_font(font_id);
         let metrics = loaded.font.as_swash().metrics(&loaded.coords);
+        let bounding_box = match loaded.font.metrics().bounds {
+            Some(b) if b.x_min < b.x_max && b.y_min < b.y_max => {
+                Bounds::from_corners(point(b.x_min, b.y_min), point(b.x_max, b.y_max))
+            }
+            Some(_) | None => Bounds {
+                origin: point(0., -metrics.descent),
+                size: size(metrics.max_width, metrics.ascent + metrics.descent),
+            },
+        };
+        // OS/2 tables before version 2 have no cap or x height, and swash reports 0. OpenType
+        // defines them as the heights of "H" and "x", so measure those instead.
+        let mut height_of = |declared: f32, ch| {
+            if declared == 0. {
+                state.outline_top(font_id, ch).unwrap_or(0.)
+            } else {
+                declared
+            }
+        };
+        let cap_height = height_of(metrics.cap_height, 'H');
+        let x_height = height_of(metrics.x_height, 'x');
 
         FontMetrics {
             units_per_em: metrics.units_per_em as u32,
@@ -389,17 +409,9 @@ impl PlatformTextSystem for CosmicTextSystem {
             line_gap: metrics.leading,
             underline_position: metrics.underline_offset,
             underline_thickness: metrics.stroke_size,
-            cap_height: metrics.cap_height,
-            x_height: metrics.x_height,
-            bounding_box: match loaded.font.metrics().bounds {
-                Some(b) if b.x_min < b.x_max && b.y_min < b.y_max => {
-                    Bounds::from_corners(point(b.x_min, b.y_min), point(b.x_max, b.y_max))
-                }
-                Some(_) | None => Bounds {
-                    origin: point(0., -metrics.descent),
-                    size: size(metrics.max_width, metrics.ascent + metrics.descent),
-                },
-            },
+            cap_height,
+            x_height,
+            bounding_box,
         }
     }
 
@@ -499,6 +511,17 @@ impl CosmicTextSystemState {
 
     fn loaded_font(&self, font_id: FontId) -> &LoadedFont {
         &self.loaded_fonts[font_id.0]
+    }
+
+    fn outline_top(&mut self, font_id: FontId, ch: char) -> Option<f32> {
+        let glyph = u16::try_from(self.glyph_for_char(font_id, ch)?.0).ok()?;
+        let loaded = &self.loaded_fonts[font_id.0];
+        let mut scaler = self
+            .swash_scale_context
+            .builder(loaded.font.as_swash())
+            .normalized_coords(&loaded.coords)
+            .build();
+        Some(scaler.scale_outline(glyph)?.bounds().max.y)
     }
 
     fn font_match_properties(&self, font_id: FontId) -> Option<FontMatchProperties> {
@@ -975,10 +998,7 @@ impl CosmicTextSystemState {
         let font_ref = loaded_font.font.as_swash();
         let pixel_size = f32::from(params.font_size);
 
-        let subpixel_offset = Vector::new(
-            params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
-            params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32 / params.scale_factor,
-        );
+        let subpixel_offset = glyph_subpixel_offset(params);
 
         let mut scaler = self
             .swash_scale_context
@@ -1782,6 +1802,15 @@ fn order_runs_in_rtl_words(line: &mut ShapeLine) {
     }
 }
 
+fn glyph_subpixel_offset(params: &RenderGlyphParams) -> Vector {
+    // `subpixel_variant` is quantized in device pixels, and swash rasterizes at
+    // `font_size * scale_factor`, so the offset must not be scaled again.
+    Vector::new(
+        params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32,
+        params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1916,6 +1945,31 @@ mod tests {
         let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
         text_system.add_fonts(vec![Cow::Borrowed(IBM_PLEX)])?;
         Ok(text_system)
+    }
+
+    #[test]
+    fn glyph_subpixel_offset_is_in_device_pixels() {
+        let mut params = RenderGlyphParams {
+            font_id: fid(0),
+            glyph_id: GlyphId(0),
+            font_size: gpui::px(16.0),
+            subpixel_variant: point(2, 0),
+            scale_factor: 1.0,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+        };
+        assert_eq!(glyph_subpixel_offset(&params).x, 0.5);
+        assert_eq!(glyph_subpixel_offset(&params).y, 0.0);
+
+        params.subpixel_variant = point(3, 0);
+        assert_eq!(glyph_subpixel_offset(&params).x, 0.75);
+
+        params.subpixel_variant = point(2, 0);
+        params.scale_factor = 2.0;
+        assert_eq!(glyph_subpixel_offset(&params).x, 0.5);
+        params.scale_factor = 0.0;
+        assert_eq!(glyph_subpixel_offset(&params).x, 0.5);
     }
 
     #[test]

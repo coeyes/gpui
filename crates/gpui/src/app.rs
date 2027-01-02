@@ -288,6 +288,10 @@ impl Application {
     /// Start the application. The provided callback will be called once the
     /// app is fully launched.
     ///
+    /// On Linux, macOS and Windows, this returns when the application quits, with the state it
+    /// owned dropped. iOS ends the process without returning. Any system can also end it early,
+    /// such as during a logout, so do required cleanup in [`App::on_app_quit`].
+    ///
     /// On WebAssembly, this returns immediately and retains the app for the lifetime
     /// of the Wasm instance. Use [`Self::run_embedded`] to control its lifetime explicitly.
     pub fn run<F>(self, on_finish_launching: F)
@@ -2003,7 +2007,10 @@ impl App {
     /// Prefer this over [`App::read_clipboard`] in code that can await:
     /// on platforms where clipboard access is asynchronous and
     /// permission-gated (e.g. web), the synchronous read always returns
-    /// `None` while this method performs a real read.
+    /// `None` while this method performs a real read. On Wayland, the
+    /// synchronous read blocks the UI for up to four seconds if the
+    /// application that owns the clipboard doesn't respond, while this method
+    /// waits in the background.
     pub fn read_clipboard_async(
         &self,
         kind: ClipboardKind,

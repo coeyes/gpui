@@ -306,6 +306,38 @@ fn translucent_images_blend_with_opacity_corners_and_grayscale() -> Result<()> {
     Ok(())
 }
 
+/// A translucent underline covers what is behind it exactly as much as a quad of its color does.
+/// Strikethroughs are straight underlines to the renderer.
+#[test]
+fn translucent_underlines_blend_like_quads() -> Result<()> {
+    const SIDE: f32 = 32.;
+    let mut renderer = headless_renderer()?;
+    for (opacity, blended) in [
+        (1., BLACK),
+        (0.5, [128, 128, 128, 255]),
+        (0.25, [191, 191, 191, 255]),
+    ] {
+        let color = gpui::black().opacity(opacity);
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0., 0., 3. * SIDE, SIDE, gpui::white()));
+        scene.insert_primitive(solid_quad(0., 0., SIDE, SIDE, color));
+        scene.insert_primitive(underline(SIDE, SIDE, false, color));
+        scene.insert_primitive(underline(2. * SIDE, SIDE, true, color));
+        scene.finish();
+
+        let image =
+            renderer.render_scene_to_image(&scene, device_size(3 * SIDE as i32, SIDE as i32))?;
+        for (kind, x) in [("quad", 16), ("straight", 48), ("wavy", 80)] {
+            let actual = rgba_pixel(&image, x, 16);
+            assert!(
+                colors_match(actual, blended),
+                "{kind} at opacity {opacity} was {actual:?}, expected {blended:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn svg_dimensions_follow_the_atlas_tile() -> Result<()> {
     let renderer = headless_renderer()?;
@@ -479,6 +511,49 @@ fn primitives_past_64_kib_of_instances_are_drawn() -> Result<()> {
     })
 }
 
+/// Covers an image with 2048 red primitives side by side and checks that none is missing.
+/// Every instance type takes at least 40 bytes, so together they take more than 64 KiB.
+#[track_caller]
+fn assert_fills_grid(
+    renderer: &mut dyn PlatformHeadlessRenderer,
+    kind: &str,
+    primitive: impl Fn(Bounds<ScaledPixels>) -> Result<Primitive>,
+) -> Result<()> {
+    let (columns, rows, side) = (64, 32, 4);
+    let mut scene = Scene::default();
+    for row in 0..rows {
+        for column in 0..columns {
+            scene.insert_primitive(primitive(Bounds {
+                origin: Point::new(
+                    ScaledPixels((column * side) as f32),
+                    ScaledPixels((row * side) as f32),
+                ),
+                size: Size::new(ScaledPixels(side as f32), ScaledPixels(side as f32)),
+            })?);
+        }
+    }
+    scene.finish();
+
+    let image = renderer.render_scene_to_image(
+        &scene,
+        device_size((columns * side) as i32, (rows * side) as i32),
+    )?;
+    let missing = (0..rows * columns)
+        .filter(|index| {
+            let (x, y) = (index % columns * side, index / columns * side);
+            !colors_match(rgba_pixel(&image, x + side / 2, y + side / 2), RED)
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        missing.is_empty(),
+        "{} of {} {kind} instances weren't drawn, starting with number {}",
+        missing.len(),
+        rows * columns,
+        missing[0]
+    );
+    Ok(())
+}
+
 /// Image bytes are BGRA rows from the top, and the drawn image keeps that orientation and
 /// channel order.
 #[test]
@@ -624,47 +699,22 @@ fn solid_quad(x: f32, y: f32, width: f32, height: f32, color: Hsla) -> Quad {
     }
 }
 
-/// Covers an image with 2048 red primitives side by side and checks that none is missing.
-/// Every instance type takes at least 40 bytes, so together they take more than 64 KiB.
-#[track_caller]
-fn assert_fills_grid(
-    renderer: &mut dyn PlatformHeadlessRenderer,
-    kind: &str,
-    primitive: impl Fn(Bounds<ScaledPixels>) -> Result<Primitive>,
-) -> Result<()> {
-    let (columns, rows, side) = (64, 32, 4);
-    let mut scene = Scene::default();
-    for row in 0..rows {
-        for column in 0..columns {
-            scene.insert_primitive(primitive(Bounds {
-                origin: Point::new(
-                    ScaledPixels((column * side) as f32),
-                    ScaledPixels((row * side) as f32),
-                ),
-                size: Size::new(ScaledPixels(side as f32), ScaledPixels(side as f32)),
-            })?);
-        }
+/// An underline in a square `side` pixels wide whose top left corner is at (`x`, 0). Its stroke is
+/// as thick as the square, which fits one period of a wave, so both kinds cover the center.
+fn underline(x: f32, side: f32, wavy: bool, color: Hsla) -> Underline {
+    let bounds = Bounds {
+        origin: Point::new(ScaledPixels(x), ScaledPixels(0.)),
+        size: Size::new(ScaledPixels(side), ScaledPixels(side)),
+    };
+    Underline {
+        order: 0,
+        wave_thickness: ScaledPixels(side),
+        bounds,
+        content_mask: ContentMask { bounds },
+        color,
+        thickness: ScaledPixels(side),
+        wavy: wavy.into(),
     }
-    scene.finish();
-
-    let image = renderer.render_scene_to_image(
-        &scene,
-        device_size((columns * side) as i32, (rows * side) as i32),
-    )?;
-    let missing = (0..rows * columns)
-        .filter(|index| {
-            let (x, y) = (index % columns * side, index / columns * side);
-            !colors_match(rgba_pixel(&image, x + side / 2, y + side / 2), RED)
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        missing.is_empty(),
-        "{} of {} {kind} instances weren't drawn, starting with number {}",
-        missing.len(),
-        rows * columns,
-        missing[0]
-    );
-    Ok(())
 }
 
 /// `tile` as an opaque square `side` pixels wide at the origin.

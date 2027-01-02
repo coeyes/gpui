@@ -495,7 +495,7 @@ impl Interactivity {
         self.keyboard_mut().action_listeners.push((
             TypeId::of::<A>(),
             Box::new(move |action, phase, window, cx| {
-                let action = action.downcast_ref().unwrap();
+                let action = action.as_any().downcast_ref().unwrap();
                 if phase == DispatchPhase::Capture {
                     (listener)(action, window, cx)
                 } else {
@@ -515,7 +515,7 @@ impl Interactivity {
         self.keyboard_mut().action_listeners.push((
             TypeId::of::<A>(),
             Box::new(move |action, phase, window, cx| {
-                let action = action.downcast_ref().unwrap();
+                let action = action.as_any().downcast_ref().unwrap();
                 if phase == DispatchPhase::Bubble {
                     (listener)(action, window, cx)
                 }
@@ -525,7 +525,8 @@ impl Interactivity {
 
     /// Bind the given callback to an action dispatch, based on a dynamic action parameter
     /// instead of a type parameter. Useful for component libraries that want to expose
-    /// action bindings to their users.
+    /// action bindings to their users. The parameter determines the action type;
+    /// the listener receives the action that was dispatched.
     /// The imperative API equivalent to [`InteractiveElement::on_boxed_action`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
@@ -534,12 +535,11 @@ impl Interactivity {
         action: &dyn Action,
         listener: impl Fn(&dyn Action, &mut Window, &mut App) + 'static,
     ) {
-        let action = action.boxed_clone();
         self.keyboard_mut().action_listeners.push((
-            (*action).type_id(),
-            Box::new(move |_, phase, window, cx| {
+            action.as_any().type_id(),
+            Box::new(move |action, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
-                    (listener)(&*action, window, cx)
+                    (listener)(action, window, cx)
                 }
             }),
         ));
@@ -1204,7 +1204,8 @@ pub trait InteractiveElement: Sized {
 
     /// Bind the given callback to an action dispatch, based on a dynamic action parameter
     /// instead of a type parameter. Useful for component libraries that want to expose
-    /// action bindings to their users.
+    /// action bindings to their users. The parameter determines the action type;
+    /// the listener receives the action that was dispatched.
     /// The fluent API equivalent to [`Interactivity::on_boxed_action`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
@@ -1874,7 +1875,7 @@ pub(crate) type ModifiersChangedListener =
     Box<dyn Fn(&ModifiersChangedEvent, &mut Window, &mut App) + 'static>;
 
 pub(crate) type ActionListener =
-    Box<dyn Fn(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static>;
+    Box<dyn Fn(&dyn Action, DispatchPhase, &mut Window, &mut App) + 'static>;
 
 /// Interactivity state displayed an manipulated in the inspector.
 #[derive(Clone)]
@@ -3051,7 +3052,7 @@ impl Interactivity {
         }
 
         for (action_type, listener) in keyboard.action_listeners.drain(..) {
-            window.on_action(action_type, listener)
+            window.on_action_inner(action_type, listener)
         }
     }
 
