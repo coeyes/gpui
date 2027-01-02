@@ -8,10 +8,10 @@ use std::borrow::Cow;
 use anyhow::{Context as _, Result};
 use gpui::{
     AtlasKey, AtlasTile, Background, BgraImage, BorderStyle, Bounds, ColorSpace, ContentMask,
-    Corners, DevicePixels, Edges, Hsla, ImageId, MonochromeSprite, PaintedPath, PathBuilder,
-    PlatformAtlas, PlatformHeadlessRenderer, Point, PolychromeSprite, Primitive, Quad,
-    RenderImageParams, RenderSvgParams, ScaledPixels, Scene, Shadow, SharedString, Size,
-    TransformationMatrix, Underline, linear_color_stop, linear_gradient, point, px,
+    Corners, DevicePixels, Edges, Hsla, ImageId, MonochromeSprite, PlatformAtlas,
+    PlatformHeadlessRenderer, Point, PolychromeSprite, Quad, RenderImageParams, RenderSvgParams,
+    ScaledPixels, Scene, SharedString, Size, TransformationMatrix, Underline, linear_color_stop,
+    linear_gradient,
 };
 
 /// Channels may differ by this much from the expected value, so the assertions hold across
@@ -435,7 +435,7 @@ fn primitives_past_64_kib_of_instances_are_drawn() -> Result<()> {
         })?;
     }
     assert_fills_grid(renderer, "shadow", |bounds| {
-        Ok(Shadow {
+        Ok(gpui::Shadow {
             order: 0,
             blur_radius: ScaledPixels(0.),
             bounds,
@@ -487,19 +487,19 @@ fn primitives_past_64_kib_of_instances_are_drawn() -> Result<()> {
         .into())
     })?;
     assert_fills_grid(renderer, "path", |bounds| {
-        let (left, top) = (px(bounds.origin.x.0), px(bounds.origin.y.0));
+        let (left, top) = (gpui::px(bounds.origin.x.0), gpui::px(bounds.origin.y.0));
         let (right, bottom) = (
-            left + px(bounds.size.width.0),
-            top + px(bounds.size.height.0),
+            left + gpui::px(bounds.size.width.0),
+            top + gpui::px(bounds.size.height.0),
         );
-        let mut path = PathBuilder::fill();
-        path.move_to(point(left, top));
-        path.line_to(point(right, top));
-        path.line_to(point(right, bottom));
-        path.line_to(point(left, bottom));
+        let mut path = gpui::PathBuilder::fill();
+        path.move_to(gpui::point(left, top));
+        path.line_to(gpui::point(right, top));
+        path.line_to(gpui::point(right, bottom));
+        path.line_to(gpui::point(left, bottom));
         path.close();
         let content_mask = ContentMask {
-            bounds: Bounds::from_corners(point(left, top), point(right, bottom)),
+            bounds: Bounds::from_corners(gpui::point(left, top), gpui::point(right, bottom)),
         };
         // Red from a quarter of the way across, which the fragment shader reads from the paint.
         let color = linear_gradient(
@@ -507,7 +507,7 @@ fn primitives_past_64_kib_of_instances_are_drawn() -> Result<()> {
             linear_color_stop(gpui::blue(), 0.),
             linear_color_stop(gpui::red(), 0.25),
         );
-        Ok(PaintedPath::new(path.build()?, 1., content_mask, color).into())
+        Ok(gpui::PaintedPath::new(path.build()?, 1., content_mask, color).into())
     })
 }
 
@@ -517,7 +517,7 @@ fn primitives_past_64_kib_of_instances_are_drawn() -> Result<()> {
 fn assert_fills_grid(
     renderer: &mut dyn PlatformHeadlessRenderer,
     kind: &str,
-    primitive: impl Fn(Bounds<ScaledPixels>) -> Result<Primitive>,
+    primitive: impl Fn(Bounds<ScaledPixels>) -> Result<gpui::Primitive>,
 ) -> Result<()> {
     let (columns, rows, side) = (64, 32, 4);
     let mut scene = Scene::default();
